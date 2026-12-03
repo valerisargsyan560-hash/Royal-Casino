@@ -1,0 +1,241 @@
+
+import random
+from telegram import Update, ReplyKeyboardMarkup, InlineKeyboardMarkup, InlineKeyboardButton
+from telegram.ext import (
+    Application, CommandHandler, MessageHandler,
+    CallbackQueryHandler, ContextTypes, filters
+)
+
+TOKEN = "ВСТАВЬ_НОВЫЙ_ТОКЕН"
+
+users = {}
+games = {}
+
+keyboard = ReplyKeyboardMarkup(
+    [
+        ["🎰 Слот-машина", "🎲 Кости"],
+        ["❌ Крестики-нолики"],
+        ["👤 Профиль", "💰 Баланс"],
+        ["🎁 Бонус"]
+    ],
+    resize_keyboard=True
+)
+
+
+def get_user(user_id):
+    if user_id not in users:
+        users[user_id] = {"balance": 1000, "bonus": False}
+    return users[user_id]
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    get_user(update.effective_user.id)
+    await update.message.reply_text(
+        "👑 Добро пожаловать в Royal Casino!\n\n"
+        "Выбирай игру в меню!",
+        reply_markup=keyboard
+    )
+
+
+async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    user = get_user(user_id)
+    text = update.message.text
+
+    if text == "💰 Баланс":
+        await update.message.reply_text(
+            f"💰 Твой баланс: {user['balance']} монет"
+        )
+
+    elif text == "👤 Профиль":
+        await update.message.reply_text(
+            f"👤 Профиль\nID: {user_id}\n"
+            f"💰 Баланс: {user['balance']} монет"
+        )
+
+    elif text == "🎁 Бонус":
+        if user["bonus"]:
+            await update.message.reply_text("Бонус уже получен!")
+        else:
+            user["balance"] += 100
+            user["bonus"] = True
+            await update.message.reply_text(
+                "🎁 Ты получил 100 виртуальных монет!"
+            )
+
+    elif text == "🎰 Слот-машина":
+        if user["balance"] < 50:
+            await update.message.reply_text("Недостаточно монет!")
+            return
+
+        user["balance"] -= 50
+        result = random.choices(
+            ["🍒", "🍋", "🍇", "⭐", "7️⃣"],
+            k=3
+        )
+
+        if result[0] == result[1] == result[2]:
+            prize = 300
+        elif len(set(result)) == 2:
+            prize = 100
+        else:
+            prize = 0
+
+        user["balance"] += prize
+
+        await update.message.reply_text(
+            "🎰 СЛОТ-МАШИНА\n\n"
+            + " | ".join(result)
+            + f"\n\nВыигрыш: {prize} монет\n"
+            + f"💰 Баланс: {user['balance']}"
+        )
+
+    elif text == "🎲 Кости":
+        if user["balance"] < 50:
+            await update.message.reply_text("Недостаточно монет!")
+            return
+
+        user["balance"] -= 50
+
+        await update.message.reply_dice(emoji="🎲")
+        result = random.randint(1, 6)
+
+        if result >= 4:
+            prize = 100
+            user["balance"] += prize
+            message = "🎉 Ты получил 100 монет!"
+        else:
+            message = "В этот раз без выигрыша!"
+
+        await update.message.reply_text(
+            f"🎲 Результат: {result}\n"
+            f"{message}\n"
+            f"💰 Баланс: {user['balance']}"
+        )
+
+    elif text == "❌ Крестики-нолики":
+        games[user_id] = [" "] * 9
+        await send_board(update, user_id)
+
+
+async def send_board(update, user_id):
+    board = games[user_id]
+    buttons = []
+
+    for i in range(3):
+        row = []
+        for j in range(3):
+            pos = i * 3 + j
+            value = board[pos] if board[pos] != " " else "▫️"
+            row.append(
+                InlineKeyboardButton(
+                    value,
+                    callback_data=f"move_{pos}"
+                )
+            )
+        buttons.append(row)
+
+    await update.message.reply_text(
+        "❌ Крестики-нолики\nТы играешь за ❌",
+        reply_markup=InlineKeyboardMarkup(buttons)
+    )
+
+
+def winner(board):
+    lines = [
+        (0, 1, 2), (3, 4, 5), (6, 7, 8),
+        (0, 3, 6), (1, 4, 7), (2, 5, 8),
+        (0, 4, 8), (2, 4, 6)
+    ]
+
+    for a, b, c in lines:
+        if board[a] != " " and board[a] == board[b] == board[c]:
+            return board[a]
+
+    return None
+
+
+async def move(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+
+    if user_id not in games:
+        await query.edit_message_text("Игра завершена. Начни новую!")
+        return
+
+    board = games[user_id]
+    pos = int(query.data.split("_")[1])
+
+    if board[pos] != " ":
+        await query.answer("Клетка занята!", show_alert=True)
+        return
+
+    board[pos] = "❌"
+
+    if winner(board) == "❌":
+        get_user(user_id)["balance"] += 100
+        del games[user_id]
+        await query.edit_message_text("🎉 Ты победил! +100 монет!")
+        return
+
+    empty = [i for i in range(9) if board[i] == " "]
+
+    if not empty:
+        del games[user_id]
+        await query.edit_message_text("🤝 Ничья!")
+        return
+
+    bot_move = random.choice(empty)
+    board[bot_move] = "⭕"
+
+    if winner(board) == "⭕":
+        del games[user_id]
+        await query.edit_message_text("🤖 Компьютер победил!")
+        return
+
+    empty = [i for i in range(9) if board[i] == " "]
+
+    if not empty:
+        del games[user_id]
+        await query.edit_message_text("🤝 Ничья!")
+        return
+
+    buttons = []
+    for i in range(3):
+        row = []
+        for j in range(3):
+            p = i * 3 + j
+            value = board[p] if board[p] != " " else "▫️"
+            row.append(
+                InlineKeyboardButton(
+                    value,
+                    callback_data=f"move_{p}"
+                )
+            )
+        buttons.append(row)
+
+    await query.edit_message_reply_markup(
+        reply_markup=InlineKeyboardMarkup(buttons)
+    )
+
+
+async def main():
+    app = Application.builder().token(TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(move, pattern="^move_"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu))
+
+    print("Royal Casino запущен!")
+    await app.initialize()
+    await app.start()
+    await app.updater.start_polling()
+    import asyncio
+    await asyncio.Event().wait()
+
+
+if __name__ == "__main__":
+    import asyncio
+    asyncio.run(main())
